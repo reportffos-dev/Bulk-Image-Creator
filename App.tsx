@@ -1,5 +1,6 @@
 
 import React, { useState, useRef, useMemo } from 'react';
+import JSZip from 'jszip';
 import { 
   ImageFile, 
   LifestylePreset, 
@@ -19,7 +20,10 @@ const App: React.FC = () => {
   });
   const [isProcessing, setIsProcessing] = useState(false);
   const [showComparisonId, setShowComparisonId] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [isDownloading, setIsDownloading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const dragCounter = useRef(0);
 
   const stats = useMemo(() => {
     const total = images.length;
@@ -33,6 +37,52 @@ const App: React.FC = () => {
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) {
       const newFiles = Array.from(e.target.files).map((file: File) => ({
+        id: Math.random().toString(36).substr(2, 9),
+        file,
+        preview: URL.createObjectURL(file),
+        status: 'pending' as const
+      }));
+      setImages(prev => [...prev, ...newFiles]);
+    }
+  };
+
+  const handleDragEnter = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounter.current++;
+    if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
+      setIsDragging(true);
+    }
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounter.current--;
+    if (dragCounter.current === 0) {
+      setIsDragging(false);
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    dragCounter.current = 0;
+
+    if (isProcessing) return;
+
+    const files = Array.from(e.dataTransfer.files).filter(file => 
+      file.type.startsWith('image/')
+    );
+
+    if (files.length > 0) {
+      const newFiles = files.map((file: File) => ({
         id: Math.random().toString(36).substr(2, 9),
         file,
         preview: URL.createObjectURL(file),
@@ -86,15 +136,52 @@ const App: React.FC = () => {
     setIsProcessing(false);
   };
 
-  const downloadAll = () => {
-    images.filter(img => img.status === 'completed' && img.resultUrl).forEach((img, index) => {
+  const downloadAll = async () => {
+    const completedImages = images.filter(img => img.status === 'completed' && img.resultUrl);
+    
+    if (completedImages.length === 0) return;
+
+    setIsDownloading(true);
+    
+    try {
+      const zip = new JSZip();
+      
+      // Fetch all images and add to zip
+      for (let i = 0; i < completedImages.length; i++) {
+        const img = completedImages[i];
+        
+        // Fetch the image data
+        const response = await fetch(img.resultUrl!);
+        const blob = await response.blob();
+        
+        // Create filename from original file
+        const fileName = `lifestyle-${img.file.name.split('.')[0]}-${i + 1}.png`;
+        
+        // Add to zip
+        zip.file(fileName, blob);
+      }
+      
+      // Generate zip file
+      const zipBlob = await zip.generateAsync({ 
+        type: 'blob',
+        compression: 'DEFLATE',
+        compressionOptions: { level: 6 }
+      });
+      
+      // Download zip
       const link = document.createElement('a');
-      link.href = img.resultUrl!;
-      link.download = `lifestyle-${img.file.name.split('.')[0]}.png`;
+      link.href = URL.createObjectURL(zipBlob);
+      link.download = `lifestyle-images-${new Date().toISOString().split('T')[0]}.zip`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-    });
+      URL.revokeObjectURL(link.href);
+    } catch (error) {
+      console.error('Error creating zip:', error);
+      alert('Failed to create ZIP file. Please try downloading images individually.');
+    } finally {
+      setIsDownloading(false);
+    }
   };
 
   const clearAll = () => {
@@ -225,12 +312,29 @@ const App: React.FC = () => {
             {stats.completed > 0 && (
               <button 
                 onClick={downloadAll}
-                className="w-full flex items-center justify-center gap-3 bg-slate-900 text-white py-4 rounded-3xl font-bold shadow-2xl shadow-slate-200 hover:bg-black transition-all group"
+                disabled={isDownloading}
+                className={`w-full flex items-center justify-center gap-3 py-4 rounded-3xl font-bold shadow-2xl transition-all group ${
+                  isDownloading 
+                    ? 'bg-slate-400 cursor-not-allowed shadow-slate-100' 
+                    : 'bg-slate-900 text-white shadow-slate-200 hover:bg-black'
+                }`}
               >
-                <svg className="w-5 h-5 group-hover:translate-y-0.5 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M4 16v1a2 2 0 002 2h12a2 2 0 002-2v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                </svg>
-                Download {stats.completed} Results
+                {isDownloading ? (
+                  <>
+                    <svg className="animate-spin h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                    </svg>
+                    Creating ZIP...
+                  </>
+                ) : (
+                  <>
+                    <svg className="w-5 h-5 group-hover:translate-y-0.5 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                    </svg>
+                    Download All as ZIP ({stats.completed})
+                  </>
+                )}
               </button>
             )}
 
@@ -247,7 +351,15 @@ const App: React.FC = () => {
             {images.length === 0 ? (
               <div 
                 onClick={() => fileInputRef.current?.click()}
-                className="group relative border-4 border-dashed border-slate-200 bg-white rounded-[40px] p-20 text-center hover:border-indigo-400 hover:bg-indigo-50/50 transition-all cursor-pointer flex flex-col items-center justify-center min-h-[500px]"
+                onDragEnter={handleDragEnter}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+                className={`group relative border-4 border-dashed rounded-[40px] p-20 text-center transition-all cursor-pointer flex flex-col items-center justify-center min-h-[500px] ${
+                  isDragging 
+                    ? 'border-indigo-500 bg-indigo-100 scale-[1.02]' 
+                    : 'border-slate-200 bg-white hover:border-indigo-400 hover:bg-indigo-50/50'
+                }`}
               >
                 <input 
                   type="file" 
@@ -257,23 +369,57 @@ const App: React.FC = () => {
                   onChange={handleFileChange}
                   className="hidden" 
                 />
-                <div className="bg-indigo-600 p-6 rounded-[2rem] text-white mb-8 shadow-2xl shadow-indigo-200 group-hover:scale-110 transition-transform">
-                  <svg className="w-12 h-12" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4" />
-                  </svg>
-                </div>
-                <h3 className="text-3xl font-black text-slate-900 mb-4">Bulk Upload Products</h3>
-                <p className="text-slate-500 max-w-md mx-auto text-lg leading-relaxed">
-                  Drop your white-background product shots here. We'll generate contextual lifestyle environments in seconds.
-                </p>
-                <div className="mt-10 flex gap-4 text-xs font-bold text-slate-400 uppercase tracking-widest">
-                  <span>PNG</span>
-                  <span>JPG</span>
-                  <span>WEBP</span>
-                </div>
+                {isDragging ? (
+                  <>
+                    <div className="bg-indigo-600 p-8 rounded-[2rem] text-white mb-8 shadow-2xl shadow-indigo-300 animate-bounce">
+                      <svg className="w-16 h-16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+                      </svg>
+                    </div>
+                    <h3 className="text-3xl font-black text-indigo-900 mb-4">Drop Files Here!</h3>
+                    <p className="text-indigo-700 font-bold text-lg">
+                      Release to upload your product images
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <div className="bg-indigo-600 p-6 rounded-[2rem] text-white mb-8 shadow-2xl shadow-indigo-200 group-hover:scale-110 transition-transform">
+                      <svg className="w-12 h-12" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4" />
+                      </svg>
+                    </div>
+                    <h3 className="text-3xl font-black text-slate-900 mb-4">Drag & Drop or Click to Upload</h3>
+                    <p className="text-slate-500 max-w-md mx-auto text-lg leading-relaxed">
+                      Drop your white-background product shots here. We'll generate contextual lifestyle environments in seconds.
+                    </p>
+                    <div className="mt-10 flex gap-4 text-xs font-bold text-slate-400 uppercase tracking-widest">
+                      <span>PNG</span>
+                      <span>JPG</span>
+                      <span>WEBP</span>
+                    </div>
+                  </>
+                )}
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-8">
+              <div 
+                className="relative"
+                onDragEnter={handleDragEnter}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+              >
+                {isDragging && (
+                  <div className="absolute inset-0 bg-indigo-100/90 backdrop-blur-sm rounded-[40px] z-50 flex flex-col items-center justify-center border-4 border-dashed border-indigo-500 pointer-events-none">
+                    <div className="bg-indigo-600 p-8 rounded-[2rem] text-white mb-6 shadow-2xl shadow-indigo-300 animate-bounce">
+                      <svg className="w-16 h-16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+                      </svg>
+                    </div>
+                    <h3 className="text-3xl font-black text-indigo-900 mb-3">Add More Images</h3>
+                    <p className="text-indigo-700 font-bold text-lg">Release to add to your batch</p>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-8">
                 {images.map(img => (
                   <div 
                     key={img.id} 
@@ -407,6 +553,7 @@ const App: React.FC = () => {
                     <span className="text-xs font-bold uppercase tracking-widest">Add Images</span>
                   </button>
                 )}
+              </div>
               </div>
             )}
           </div>
